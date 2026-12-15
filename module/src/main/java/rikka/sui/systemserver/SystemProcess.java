@@ -189,6 +189,31 @@ public final class SystemProcess {
         return (getEffectivePermissionFlags(uid) & SuiConfig.FLAG_HIDDEN) != 0;
     }
 
+    private static final long TEMP_SHELL_UID_TTL_MS = 150_000L;
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Long> tempShellUids =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    public static void setTempShellUid(int uid, boolean enabled) {
+        if (enabled) {
+            tempShellUids.put(uid, android.os.SystemClock.elapsedRealtime() + TEMP_SHELL_UID_TTL_MS);
+        } else {
+            tempShellUids.remove(uid);
+        }
+        LOGGER.i("temporary shell route %s for uid %d", enabled ? "enabled" : "disabled", uid);
+    }
+
+    public static boolean isTempShellUid(int uid) {
+        Long expiresAt = tempShellUids.get(uid);
+        if (expiresAt == null) {
+            return false;
+        }
+        if (android.os.SystemClock.elapsedRealtime() > expiresAt) {
+            tempShellUids.remove(uid, expiresAt);
+            return false;
+        }
+        return true;
+    }
+
     public static boolean isRootAllowed(int uid) {
         return contains(permissionSnapshot.root, uid);
     }

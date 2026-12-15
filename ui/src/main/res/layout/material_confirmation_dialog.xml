@@ -85,6 +85,16 @@
                 tools:text="Only this time (root)" />
 
             <rikka.sui.widget.MaterialExpressiveButton
+                android:id="@+id/button2_shell"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
+                android:layout_marginBottom="8dp"
+                android:textSize="14sp"
+                app:cornerRadius="20dp"
+                tools:text="Only this time (Shell)" />
+
+            <rikka.sui.widget.MaterialExpressiveButton
                 android:id="@android:id/button3"
                 style="@style/Widget.Material3.Button.TextButton"
                 android:layout_width="match_parent"

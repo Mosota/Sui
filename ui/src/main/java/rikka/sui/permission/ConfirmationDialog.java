@@ -184,6 +184,7 @@ public class ConfirmationDialog {
         TextView button1Root = view.findViewById(R.id.button1_root);
         TextView button1Shell = view.findViewById(R.id.button1_shell);
         TextView button2 = view.findViewById(R.id.button2);
+        TextView button2Shell = view.findViewById(R.id.button2_shell);
         TextView button3 = view.findViewById(android.R.id.button3);
 
         FrameLayout.LayoutParams lp =
@@ -240,6 +241,7 @@ public class ConfirmationDialog {
         button1Root.setText(resources.getString(R.string.grant_dialog_button_allow_always));
         button1Shell.setText(resources.getString(R.string.grant_dialog_button_allow_always_shell));
         button2.setText(resources.getString(R.string.grant_dialog_button_allow_one_time));
+        button2Shell.setText(resources.getString(R.string.grant_dialog_button_allow_one_time_shell));
         button3.setText(resources.getString(R.string.grant_dialog_button_deny_and_dont_ask_again));
 
         if (!materialUi) {
@@ -248,6 +250,7 @@ public class ConfirmationDialog {
             button1Root.setTextColor(buttonTextColor);
             button1Shell.setTextColor(buttonTextColor);
             button2.setTextColor(buttonTextColor);
+            button2Shell.setTextColor(buttonTextColor);
             button3.setTextColor(buttonTextColor);
         }
 
@@ -266,6 +269,11 @@ public class ConfirmationDialog {
             setResult(requestUid, requestPid, requestCode, true, true, false);
             sheetLayout.dismiss();
         });
+        button2Shell.setOnClickListener(v -> {
+            if (sheetLayout.isDismissing()) return;
+            setResult(requestUid, requestPid, requestCode, true, true, true);
+            sheetLayout.dismiss();
+        });
         button3.setOnClickListener(v -> {
             if (sheetLayout.isDismissing()) return;
             setResult(requestUid, requestPid, requestCode, false, false, false);
@@ -275,6 +283,7 @@ public class ConfirmationDialog {
         TextViewKt.applyCountdown(button1Root, 1, null, 0);
         TextViewKt.applyCountdown(button1Shell, 1, null, 0);
         TextViewKt.applyCountdown(button2, 1, null, 0);
+        TextViewKt.applyCountdown(button2Shell, 1, null, 0);
         TextViewKt.applyCountdown(button3, 1, null, 0);
 
         float density = context.getResources().getDisplayMetrics().density;
@@ -325,6 +334,8 @@ public class ConfirmationDialog {
             button1Shell.setBackground(
                     MiuixSmoothCardDrawable.Companion.createSelectorWithOverlay(context, btnColor, 16f, false));
             button2.setBackground(
+                    MiuixSmoothCardDrawable.Companion.createSelectorWithOverlay(context, btnColor, 16f, false));
+            button2Shell.setBackground(
                     MiuixSmoothCardDrawable.Companion.createSelectorWithOverlay(context, btnColor, 16f, false));
             button3.setBackground(
                     MiuixSmoothCardDrawable.Companion.createSelectorWithOverlay(context, btnColor, 16f, false));

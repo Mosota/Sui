@@ -101,6 +101,18 @@
                 tools:text="Only this time" />
 
             <TextView
+                android:id="@+id/button2_shell"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="8dp"
+                android:gravity="center"
+                android:padding="16dp"
+                android:textColor="?android:attr/textColorPrimary"
+                android:textSize="16sp"
+                android:textStyle="bold"
+                tools:text="Only this time (Shell)" />
+
+            <TextView
                 android:id="@android:id/button3"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

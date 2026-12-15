@@ -170,8 +170,9 @@ public class SuiService extends Service<SuiUserServiceManager, SuiClientManager,
     private void updateClientAllowedStateForUid(int uid, int effectiveFlags) {
         boolean allowed = isPermissionAllowedForCurrentServer(effectiveFlags);
         for (ClientRecord record : clientManager.findClients(uid)) {
-            record.allowed = allowed;
-            if (!allowed) {
+            boolean keepOneTimeShell = shellMode && record.onetime && record.allowed;
+            record.allowed = allowed || keepOneTimeShell;
+            if (!record.allowed) {
                 record.onetime = false;
             }
         }
@@ -470,6 +471,10 @@ public class SuiService extends Service<SuiUserServiceManager, SuiClientManager,
     private final Object pendingPermissionLock = new Object();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, Integer> pendingPermissionConfirmations = new HashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, OneTimeShellGrant> oneTimeShellGrants =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<Integer, Long> tempShellRouteTokens =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final java.util.concurrent.ConcurrentHashMap<Integer, CapabilityEpochState> capabilityEpochStates =
             new java.util.concurrent.ConcurrentHashMap<>();
 
@@ -608,6 +613,213 @@ public class SuiService extends Service<SuiUserServiceManager, SuiClientManager,
         return requestUid + ":" + requestPid + ":" + requestCode;
     }
 
+    private static String buildOneTimeShellKey(int uid, String packageName) {
+        return uid + ":" + packageName;
+    }
+
+    private static final class OneTimeShellGrant {
+        final int uid;
+        final int pid;
+        final String packageName;
+        final long expiresAt;
+
+        OneTimeShellGrant(int uid, int pid, String packageName, long expiresAt) {
+            this.uid = uid;
+            this.pid = pid;
+            this.packageName = packageName;
+            this.expiresAt = expiresAt;
+        }
+    }
+
+    private boolean registerOneTimeShellGrantOnShellServer(
+            @NonNull IBinder shellBinder, int uid, int pid, @NonNull String packageName, long ttlMs) {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(ShizukuApiConstants.BINDER_DESCRIPTOR);
+            data.writeInt(uid);
+            data.writeInt(pid);
+            data.writeString(packageName);
+            data.writeLong(ttlMs);
+            if (!shellBinder.transact(
+                    ServerConstants.BINDER_TRANSACTION_registerOneTimeShellGrant, data, reply, 0)) {
+                return false;
+            }
+            reply.readException();
+            return reply.readInt() != 0;
+        } catch (Throwable e) {
+            LOGGER.w(e, "registerOneTimeShellGrant");
+            return false;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    private void revokeOneTimeShellGrantOnShellServer(int uid, @NonNull String packageName) {
+        IBinder shellBinder = requestBinderFromBridge(BridgeConstants.SERVER_UID_SHELL);
+        if (shellBinder == null) {
+            return;
+        }
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(ShizukuApiConstants.BINDER_DESCRIPTOR);
+            data.writeInt(uid);
+            data.writeString(packageName);
+            if (shellBinder.transact(
+                    ServerConstants.BINDER_TRANSACTION_revokeOneTimeShellGrant, data, reply, 0)) {
+                reply.readException();
+            }
+        } catch (Throwable e) {
+            LOGGER.w(e, "revokeOneTimeShellGrant");
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
+    private boolean registerOneTimeShellGrant(int uid, int pid, @Nullable String packageName, long ttlMs) {
+        if (!shellMode || packageName == null || packageName.isEmpty() || pid < 0) {
+            return false;
+        }
+        long expiresAt = ttlMs > 0 ? android.os.SystemClock.elapsedRealtime() + ttlMs : 0;
+        oneTimeShellGrants.put(
+                buildOneTimeShellKey(uid, packageName), new OneTimeShellGrant(uid, pid, packageName, expiresAt));
+        LOGGER.i(
+                "one-time shell: registered grant uid=%d, pid=%d, package=%s, ttlMs=%d",
+                uid, pid, packageName, ttlMs);
+        return true;
+    }
+
+    private void revokeOneTimeShellGrant(int uid, @Nullable String packageName) {
+        if (packageName == null) {
+            return;
+        }
+        if (oneTimeShellGrants.remove(buildOneTimeShellKey(uid, packageName)) != null) {
+            LOGGER.i("one-time shell: revoked pending grant uid=%d, package=%s", uid, packageName);
+        }
+    }
+
+    private OneTimeShellGrant consumeOneTimeShellGrant(int uid, int pid, @NonNull String packageName) {
+        String key = buildOneTimeShellKey(uid, packageName);
+        OneTimeShellGrant grant = oneTimeShellGrants.get(key);
+        if (grant == null) {
+            return null;
+        }
+        if (grant.expiresAt != 0 && android.os.SystemClock.elapsedRealtime() > grant.expiresAt) {
+            oneTimeShellGrants.remove(key, grant);
+            return null;
+        }
+        if (grant.pid != 0 && grant.pid != pid) {
+            return null;
+        }
+        if (!oneTimeShellGrants.remove(key, grant)) {
+            return null;
+        }
+        if (grant.pid == 0) {
+            // The wildcard grant is bound to the relaunched process cycle. Do not route
+            // any later process of the same UID to the shell server.
+            BridgeServiceClient.setTempShellUid(uid, false);
+        }
+        LOGGER.i(
+                "one-time shell: grant consumed by uid=%d, pid=%d, package=%s (grant pid=%d)",
+                uid, pid, packageName, grant.pid);
+        return grant;
+    }
+
+    private boolean hasOneTimeShellClientForUid(int uid) {
+        if (!shellMode) {
+            return false;
+        }
+        for (ClientRecord record : clientManager.findClients(uid)) {
+            if (record.onetime && record.allowed) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void grantOneTimeShellPermission(
+            int requestUid, int requestPid, int requestCode, @NonNull List<ClientRecord> records) {
+        ClientRecord requester = null;
+        for (ClientRecord record : records) {
+            if (record.pid == requestPid) {
+                requester = record;
+                break;
+            }
+        }
+        if (requester == null || requester.packageName == null) {
+            LOGGER.w("one-time shell: no requester record for uid=%d pid=%d", requestUid, requestPid);
+            return;
+        }
+        String packageName = requester.packageName;
+
+        IBinder shellBinder = requestBinderFromBridge(BridgeConstants.SERVER_UID_SHELL);
+        if (shellBinder == null) {
+            LOGGER.w("one-time shell: shell server binder unavailable, uid=%d", requestUid);
+            return;
+        }
+
+        boolean canHandoff = requester.supportsServerBinderHandoff
+                && !hasRemoteProcessesForUid(requestUid)
+                && !getUserServiceManager().hasUserServicesForUid(requestUid);
+        if (canHandoff) {
+            long grantTtlMs = 5000;
+            if (registerOneTimeShellGrantOnShellServer(shellBinder, requestUid, requestPid, packageName, grantTtlMs)) {
+                long generation = android.os.SystemClock.elapsedRealtimeNanos();
+                boolean handedOff = false;
+                try {
+                    LOGGER.i(
+                            "one-time shell: handing off %s (uid=%d, pid=%d), generation=%d",
+                            packageName, requestUid, requestPid, generation);
+                    handedOff = requester.client.dispatchServerBinder(shellBinder, packageName, generation);
+                } catch (Throwable e) {
+                    LOGGER.w(e, "one-time shell: dispatchServerBinder failed");
+                }
+                if (handedOff) {
+                    LOGGER.i("one-time shell: handed off %s (uid=%d, pid=%d)", packageName, requestUid, requestPid);
+                    return;
+                }
+                revokeOneTimeShellGrantOnShellServer(requestUid, packageName);
+            }
+        }
+
+        // Clients built against the older Shizuku API cannot switch server binders in place.
+        // Kill and relaunch the requester with a temporary shell route; the first process that
+        // attaches to the shell server consumes the pending wildcard grant.
+        long wildcardTtlMs = 120000;
+        if (!registerOneTimeShellGrantOnShellServer(shellBinder, requestUid, 0, packageName, wildcardTtlMs)) {
+            LOGGER.w("one-time shell: failed to register pending grant, uid=%d, package=%s", requestUid, packageName);
+            return;
+        }
+        if (!BridgeServiceClient.setTempShellUid(requestUid, true)) {
+            revokeOneTimeShellGrantOnShellServer(requestUid, packageName);
+            LOGGER.w("one-time shell: failed to set temporary shell route, uid=%d", requestUid);
+            return;
+        }
+        final long routeToken = android.os.SystemClock.elapsedRealtimeNanos();
+        tempShellRouteTokens.put(requestUid, routeToken);
+
+        java.util.List<ClientFallback> fallbacks = new java.util.ArrayList<>();
+        fallbacks.add(new ClientFallback(requestUid, requestPid, packageName));
+        invalidateFallbacks(fallbacks, "one-time shell requester restart");
+        restartPermissionRequester(requestUid, requestPid, fallbacks, java.util.Collections.emptyList());
+        mainHandler.postDelayed(() -> {
+            Long current = tempShellRouteTokens.get(requestUid);
+            if (current == null || current != routeToken) {
+                return;
+            }
+            tempShellRouteTokens.remove(requestUid, routeToken);
+            revokeOneTimeShellGrantOnShellServer(requestUid, packageName);
+            BridgeServiceClient.setTempShellUid(requestUid, false);
+            LOGGER.i("one-time shell: pending grant window for %s (uid=%d) expired", packageName, requestUid);
+        }, wildcardTtlMs + 5000);
+        LOGGER.i(
+                "one-time shell: restarting legacy requester %s (uid=%d, pid=%d, requestCode=%d)",
+                packageName, requestUid, requestPid, requestCode);
+    }
+
     private void markPendingPermissionConfirmation(int requestUid, int requestPid, int requestCode) {
         synchronized (pendingPermissionLock) {
             String key = buildPermissionRequestKey(requestUid, requestPid, requestCode);
@@ -727,12 +939,18 @@ public class SuiService extends Service<SuiUserServiceManager, SuiClientManager,
                 }
             }
         } else {
-            for (ClientRecord record : records) {
-                if (record.pid == requestPid) {
-                    // One-time permission is root-only. Do not widen it to sibling processes
-                    // sharing the same UID.
-                    record.allowed = allowed && !shellMode;
-                    record.onetime = allowed && !shellMode;
+            if (allowed && isShell && !shellMode) {
+                grantOneTimeShellPermission(requestUid, requestPid, requestCode, records);
+            } else {
+                for (ClientRecord record : records) {
+                    if (record.pid == requestPid) {
+                        // One-time root permission never leaves the root server and is not
+                        // widened to sibling processes sharing the same UID. A one-time shell
+                        // request is handled by grantOneTimeShellPermission() instead.
+                        boolean rootOneTime = allowed && !shellMode && !isShell;
+                        record.allowed = rootOneTime;
+                        record.onetime = rootOneTime;
+                    }
                 }
             }
         }
@@ -832,7 +1050,8 @@ public class SuiService extends Service<SuiUserServiceManager, SuiClientManager,
             int effectiveFlags = entry != null ? entry.flags & SuiConfig.MASK_PERMISSION : 0;
             effectiveFlagsByUid.put(record.uid, effectiveFlags);
             boolean wasAllowed = record.allowed || record.onetime;
-            boolean nowAllowed = isPermissionAllowedForCurrentServer(effectiveFlags);
+            boolean keepOneTimeShell = record.onetime && record.allowed;
+            boolean nowAllowed = isPermissionAllowedForCurrentServer(effectiveFlags) || keepOneTimeShell;
             if (wasAllowed && !nowAllowed) {
                 revokedUids.add(record.uid);
             }
@@ -851,7 +1070,9 @@ public class SuiService extends Service<SuiUserServiceManager, SuiClientManager,
                 effectiveFlagsByUid.put(uid, effectiveFlagsValue);
             }
             int effectiveFlags = effectiveFlagsValue;
-            if (!isPermissionAllowedForCurrentServer(effectiveFlags) && hasCapabilityWorkForUid(uid)) {
+            if (!isPermissionAllowedForCurrentServer(effectiveFlags)
+                    && !hasOneTimeShellClientForUid(uid)
+                    && hasCapabilityWorkForUid(uid)) {
                 revokedUids.add(uid);
                 if (getServerUidForPermissionFlags(effectiveFlags) == BridgeConstants.SERVER_UID_ROOT) {
                     rootTargetUids.add(uid);
@@ -870,7 +1091,8 @@ public class SuiService extends Service<SuiUserServiceManager, SuiClientManager,
             for (ClientRecord record : records) {
                 Integer effectiveFlagsValue = effectiveFlagsByUid.get(record.uid);
                 int effectiveFlags = effectiveFlagsValue != null ? effectiveFlagsValue : 0;
-                record.allowed = isPermissionAllowedForCurrentServer(effectiveFlags);
+                boolean keepOneTimeShell = shellMode && record.onetime && record.allowed;
+                record.allowed = isPermissionAllowedForCurrentServer(effectiveFlags) || keepOneTimeShell;
                 if (!record.allowed) {
                     record.onetime = false;
                 }
@@ -1089,7 +1311,9 @@ public class SuiService extends Service<SuiUserServiceManager, SuiClientManager,
     @Override
     protected boolean isClientAuthorized(ClientRecord clientRecord) {
         if (clientRecord.onetime) {
-            return !shellMode && clientRecord.allowed;
+            // One-time root grants live on the root server, one-time shell grants on the
+            // shell server. Each server only ever holds its own kind of one-time record.
+            return clientRecord.allowed;
         }
         SuiConfig.PackageEntry packageEntry = configManager.find(clientRecord.uid);
         return packageEntry != null && isPermissionAllowedForCurrentServer(packageEntry.flags);
@@ -1164,9 +1388,13 @@ public class SuiService extends Service<SuiUserServiceManager, SuiClientManager,
                             "Client (uid=" + callingUid + ", pid=" + callingPid + ") has already attached");
                 }
                 clientRecord = existing;
-                SuiConfig.PackageEntry packageEntry = configManager.find(callingUid);
-                clientRecord.allowed = packageEntry != null && isPermissionAllowedForCurrentServer(packageEntry.flags);
-                clientRecord.onetime = false;
+                boolean keepOneTimeShell = shellMode && clientRecord.onetime && clientRecord.allowed;
+                if (!keepOneTimeShell) {
+                    SuiConfig.PackageEntry packageEntry = configManager.find(callingUid);
+                    clientRecord.allowed =
+                            packageEntry != null && isPermissionAllowedForCurrentServer(packageEntry.flags);
+                    clientRecord.onetime = false;
+                }
             } else {
                 synchronized (this) {
                     clientRecord = clientManager.addClient(
@@ -1177,6 +1405,13 @@ public class SuiService extends Service<SuiUserServiceManager, SuiClientManager,
                 }
             }
             clientRecord.supportsServerBinderHandoff = supportsServerBinderHandoff;
+            if (shellMode) {
+                OneTimeShellGrant grant = consumeOneTimeShellGrant(callingUid, callingPid, requestPackageName);
+                if (grant != null) {
+                    clientRecord.allowed = true;
+                    clientRecord.onetime = true;
+                }
+            }
         }
 
         int replyServerVersion = ShizukuApiConstants.SERVER_VERSION;
@@ -1690,6 +1925,44 @@ public class SuiService extends Service<SuiUserServiceManager, SuiClientManager,
             int userId = UserHandleCompat.getUserId(reqUid);
             ClientRecord dummy = new ClientRecord(reqUid, reqPid, null, packageName, -1);
             showPermissionConfirmation(requestCode, dummy, reqUid, reqPid, userId);
+            return true;
+        }
+        if (code == ServerConstants.BINDER_TRANSACTION_registerOneTimeShellGrant) {
+            data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
+            try {
+                int callingUid = Binder.getCallingUid();
+                if (!shellMode || callingUid != 0) {
+                    throw new SecurityException(
+                            "registerOneTimeShellGrant is only available from the root server");
+                }
+                int uid = data.readInt();
+                int pid = data.readInt();
+                String packageName = data.readString();
+                long ttlMs = data.readLong();
+                boolean registered = registerOneTimeShellGrant(uid, pid, packageName, ttlMs);
+                reply.writeNoException();
+                reply.writeInt(registered ? 1 : 0);
+            } catch (Throwable e) {
+                LOGGER.w(e, "registerOneTimeShellGrant");
+                reply.writeException(new RuntimeException("Failed to register one-time shell grant", e));
+            }
+            return true;
+        }
+        if (code == ServerConstants.BINDER_TRANSACTION_revokeOneTimeShellGrant) {
+            data.enforceInterface(ShizukuApiConstants.BINDER_DESCRIPTOR);
+            try {
+                int callingUid = Binder.getCallingUid();
+                if (!shellMode || callingUid != 0) {
+                    throw new SecurityException("revokeOneTimeShellGrant is only available from the root server");
+                }
+                int uid = data.readInt();
+                String packageName = data.readString();
+                revokeOneTimeShellGrant(uid, packageName);
+                reply.writeNoException();
+            } catch (Throwable e) {
+                LOGGER.w(e, "revokeOneTimeShellGrant");
+                reply.writeException(new RuntimeException("Failed to revoke one-time shell grant", e));
+            }
             return true;
         }
         return super.onTransact(code, data, reply, flags);

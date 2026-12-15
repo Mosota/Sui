@@ -116,6 +116,9 @@ public class BridgeService {
         if ((permissionFlags & SuiConfig.FLAG_HIDDEN) != 0) {
             return null;
         }
+        if (SystemProcess.isTempShellUid(uid)) {
+            return shellServiceBinder;
+        }
         if ((permissionFlags & SuiConfig.FLAG_ALLOWED) != 0) {
             return rootServiceBinder;
         }
@@ -211,6 +214,19 @@ public class BridgeService {
                 if (Binder.getCallingUid() == 0) {
                     serviceStarted = true;
 
+                    if (reply != null) {
+                        reply.writeNoException();
+                    }
+                    return true;
+                }
+                break;
+            }
+            case rikka.sui.server.ServerConstants.BRIDGE_ACTION_TEMP_SHELL_UID: {
+                int callingUid = Binder.getCallingUid();
+                if (callingUid == 0 || callingUid == 2000) {
+                    int uid = data.readInt();
+                    boolean enabled = data.readInt() != 0;
+                    SystemProcess.setTempShellUid(uid, enabled);
                     if (reply != null) {
                         reply.writeNoException();
                     }

@@ -38,4 +38,9 @@ public class ServerConstants {
     public static final int BINDER_TRANSACTION_reloadShellConfig = 10011;
     public static final int BINDER_TRANSACTION_registerUserServiceProcess = 10012;
     public static final int BINDER_TRANSACTION_updateGlobalSettings = 10013;
+    public static final int BINDER_TRANSACTION_registerOneTimeShellGrant = 10014;
+    public static final int BINDER_TRANSACTION_revokeOneTimeShellGrant = 10015;
+
+    // Kept module-local on purpose: the api submodule's BridgeConstants is not forked here.
+    public static final int BRIDGE_ACTION_TEMP_SHELL_UID = 5;
 }

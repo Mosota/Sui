@@ -197,4 +197,31 @@ public class BridgeServiceClient {
             reply.recycle();
         }
     }
+
+    public static boolean setTempShellUid(int uid, boolean enabled) {
+        IBinder bridgeService = ServiceManager.getService(BridgeConstants.SERVICE_NAME);
+        if (bridgeService == null) {
+            return false;
+        }
+
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(BridgeConstants.SERVICE_DESCRIPTOR);
+            data.writeInt(rikka.sui.server.ServerConstants.BRIDGE_ACTION_TEMP_SHELL_UID);
+            data.writeInt(uid);
+            data.writeInt(enabled ? 1 : 0);
+            if (!bridgeService.transact(BridgeConstants.TRANSACTION_CODE, data, reply, 0)) {
+                return false;
+            }
+            reply.readException();
+            return true;
+        } catch (Throwable e) {
+            LOGGER.w(e, "set temporary shell uid");
+            return false;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
 }
