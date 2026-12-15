@@ -57,7 +57,7 @@ val moduleAuthor = "Sui Contributors"
 val moduleDescription = "Fork by XiaoTong.\\nModern superuser interface implementation. This module requires Magisk 24.0+ and Zygisk enabled. DO NOT add SystemUI and Settings to DenyList.\\nMosota fork: adds the One-time (Shell) permission option."
 val moduleVersionMinor = 5
 val moduleVersionPatch = "4.3"
-val moduleUpdateJson = "https://xiaotong6666.github.io/Sui/sui_zygisk.json"
+val moduleUpdateJson = "https://github.com/Mosota/Sui/releases/latest/download/update.json"
 val moduleLocaleFilters = "en,zh,zh-rCN,zh-rTW"
 
 extra["gitCommitId"] = gitCommitId

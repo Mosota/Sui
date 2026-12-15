@@ -67,6 +67,20 @@ jobs:
           cp "$ZIP" ./Sui-oneshell-release.zip
           sha256sum ./Sui-oneshell-release.zip | tee oneshell-release.sha256
           unzip -p ./Sui-oneshell-release.zip module.prop
+          PROP="$(unzip -p ./Sui-oneshell-release.zip module.prop)"
+          VERSION="$(printf '%s\n' "$PROP" | sed -n 's/^version=//p' | head -n1)"
+          VERSION_CODE="$(printf '%s\n' "$PROP" | sed -n 's/^versionCode=//p' | head -n1)"
+          test -n "$VERSION"
+          test -n "$VERSION_CODE"
+          cat > update.json <<EOF
+          {
+            "versionCode": ${VERSION_CODE},
+            "version": "${VERSION}",
+            "zipUrl": "https://github.com/Mosota/Sui/releases/latest/download/Sui-oneshell-release.zip",
+            "changelog": "Fork of XiaoTong6666/Sui adding the One-time (Shell) option in the Sui permission confirmation dialog."
+          }
+          EOF
+          cat update.json
 
       - name: Publish release
         env:
@@ -74,7 +88,7 @@ jobs:
         run: |
           set -euo pipefail
           TAG="oneshell-$(date -u +%Y%m%d-%H%M%S)"
-          gh release create "$TAG" ./Sui-oneshell-release.zip ./oneshell-release.sha256 \
+          gh release create "$TAG" ./Sui-oneshell-release.zip ./oneshell-release.sha256 ./update.json \
             --title "Zygisk-Sui fork: one-time (Shell) $TAG" \
             --notes "Fork of XiaoTong6666/Sui (${{ github.sha }}) that adds the 'Only this time (Shell)' button to the Sui permission confirmation dialog (Miuix + Material styles)."
           echo "published $TAG"
